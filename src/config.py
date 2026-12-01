@@ -1,45 +1,66 @@
 """
 config.py
-Cấu hình tập trung toàn bộ tham số kỹ thuật, đường dẫn dữ liệu và kết nối MongoDB.
+Cấu hình tập trung (bản theo Kế hoạch BTL, vẫn lưu trữ bằng MongoDB).
 """
 import os
 
-# 1. Kích thước chuẩn hóa khung hình (Trang 14 & 16 Báo cáo)
+# 1. Chuẩn hóa khung hình
 FRAME_WIDTH = 320
 FRAME_HEIGHT = 180
 TOTAL_PIXELS = FRAME_WIDTH * FRAME_HEIGHT  # 57600
 TARGET_ASPECT_RATIO = 16.0 / 9.0
 
-# 2. Tham số trích xuất khung hình đại diện Keyframe (Mục 1.4 Báo cáo)
-SAMPLE_START_SEC = 0.5         # Lấy mẫu từ giây 0.5 để tránh khung hình đen mở đầu
-SAMPLE_INTERVAL_SEC = 1.0      # Lấy mẫu đều đặn mỗi 1 giây
-KEYFRAME_DIFF_THRESHOLD = 0.15  # Ngưỡng sai khác giao thoa màu d(Ft, M) >= 0.15
-MAX_KEYFRAMES_PER_VIDEO = 5    # Tối đa 5 khung hình đại diện mỗi video
+# 2. Trích keyframe (Mục 1.4)
+SAMPLE_START_SEC = 0.5
+SAMPLE_INTERVAL_SEC = 1.0
+KEYFRAME_DIFF_THRESHOLD = 0.15
+MAX_KEYFRAMES_PER_VIDEO = 5
 
-# 3. Kích thước các vector đặc trưng (Mục 2.1 & 2.7)
-DIM_COLOR = 35       # Bộ màu (Mục 2.7.1)
-DIM_LIGHT = 17       # Bộ ánh sáng (Mục 2.7.2)
-DIM_LAYOUT = 13      # Bộ bố cục (Mục 2.7.3)
-DIM_TEXTURE = 66     # Bộ bề mặt (Mục 2.7.4)
-DIM_COMBINED = 131   # Bộ gộp (Mục 2.7.5) = 35 + 17 + 13 + 66
+# 3. Bố cục vector 131 chiều: (tên bộ, chỉ số đầu, số chiều)
+FEATURE_SETS = [
+    ("color", 0, 35),
+    ("light", 35, 17),
+    ("layout", 52, 13),
+    ("surface", 65, 66),
+]
+DIM_COMBINED = 131
 
-# 4. Trọng số kết hợp các bộ con khi tính độ tương đồng (Mục 2.7 & Bài giảng 8)
-WEIGHT_COLOR = 0.35
-WEIGHT_LIGHT = 0.20
-WEIGHT_LAYOUT = 0.25
-WEIGHT_TEXTURE = 0.20
+# 94 chiều là lược đồ (giữ nguyên, không chuẩn hóa): HSV 27, hướng cạnh 8, LBP 59
+HIST_RANGES = [(0, 27), (57, 65), (69, 128)]
+HIST_DIMS = sorted(i for a, b in HIST_RANGES for i in range(a, b))
+SCALAR_DIMS = [i for i in range(DIM_COMBINED) if i not in set(HIST_DIMS)]  # 37 chiều
 
-# 4b. Tham số chuẩn hóa khi so khớp
-STD_FLOOR = 1e-3   # Sàn độ lệch chuẩn từng chiều, tránh chia cho ~0
+# 4. Chuẩn hóa vô hướng theo phân vị
+PCT_LOW, PCT_HIGH = 1, 99
+DEGENERATE_EPS = 1e-3      # p99 - p01 nhỏ hơn mức này thì chuyển sang min/max
 
-# 5. Đường dẫn thư mục dữ liệu 17 lớp video
+# 5. Độ đo và trọng số
+SCALE_N_PAIRS = 10000      # số cặp keyframe khác video để tính thang s
+RANDOM_SEED = 42
+DEFAULT_WEIGHTS = {"color": 0.25, "light": 0.25, "layout": 0.25, "surface": 0.25}
+
+# 6. Độ mịn bề mặt: K (chạy calibrate_k.py để chọn K = 1 / trung vị phương sai Laplacian)
+SMOOTHNESS_K = 735.0
+
+# 7. Nhóm lớp dễ nhầm (Mục 1.3 Báo cáo); 4 lớp lẻ tự thành nhóm
+CLASS_GROUPS = [
+    {"antarctica", "winterforest"},
+    {"field", "hill", "riceterraces"},
+    {"aurora", "starnight"},
+    {"volcano", "sunrise"},
+    {"cities", "road"},
+    {"autumn", "rainforest"},
+]
+
+# 8. Đường dẫn
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-# Thư mục chứa 17 thư mục con video của nhóm:
 DATASET_DIR = r"D:\Project Github\multimedia_database\data"
 KEYFRAMES_DIR = os.path.join(BASE_DIR, "extracted_keyframes")
 
-# 6. Cấu hình CSDL MongoDB: 2 collection liên kết (Mục 1.5 Báo cáo)
+# 9. MongoDB
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017/")
 MONGO_DB_NAME = "multimedia_video_db"
-VIDEOS_COLLECTION = "videos"          # bảng video
-KEYFRAMES_COLLECTION = "keyframes"    # bảng khung hình đại diện (khóa ngoại video_id)
+VIDEOS_COLLECTION = "videos"
+KEYFRAMES_COLLECTION = "keyframes"
+FEATURE_DIM_COLLECTION = "feature_dim"   # 131 dòng: tên, bộ, loại chuẩn hóa, p01, p99
+FEATURE_SET_COLLECTION = "feature_set"   # 4 dòng: thang s, trọng số w

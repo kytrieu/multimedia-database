@@ -1,28 +1,15 @@
 """
 search_engine.py
-Nhiệm vụ: Thực hiện yêu cầu Mục 4 của Đề bài: đầu vào là 1 ảnh, đầu ra là 5 video
-giống nhất, xếp giảm dần theo độ tương đồng.
+Tìm kiếm theo Kế hoạch BTL (MongoDB chỉ lưu; phép so khớp chạy bằng numpy).
 
-CÔNG THỨC SO KHỚP
------------------
-1. Chuẩn hóa từng chiều: hiệu giữa hai vector được chia cho độ lệch chuẩn của chiều
-   đó trên toàn CSDL (sigma_i, có sàn config.STD_FLOOR), để các chiều khác thang đo
-   (lược đồ tổng bằng 1, lưới 3x3 trong [-1,1], ...) đóng góp cân bằng.
-2. Khoảng cách trung bình bình phương gốc (RMS) trên các chiều "đang hoạt động":
-       d(q, k) = sqrt( sum_i m_i * ((q_i - k_i)/sigma_i)^2 / sum_i m_i )
-   m_i = 1 nếu chiều i được so khớp, 0 nếu bị bỏ qua (xem quy tắc bên dưới).
-3. Độ tương đồng: sim = 1 / (1 + d).
-4. Chế độ "weighted" (mặc định): sim = sum_b w_b * sim_b trên 4 bộ con
-   (màu 0.35, sáng 0.20, bố cục 0.25, bề mặt 0.20). Chế độ "combined": một phép
-   tính duy nhất trên bộ gộp 131 chiều.
-5. Độ tương đồng video: S(Q, V) = max trên các keyframe của V (Mục 1.5).
-
-QUY TẮC BỎ QUA CHIỀU (m_i = 0), theo Báo cáo
---------------------------------------------
-- Vùng sáng mạnh (Mục 2.4.4): tâm ngang, tâm dọc chỉ được so khi CẢ HAI khung đều
-  có vùng chói (diện tích > 0). Ngược lại giá trị 0.5 mặc định bị bỏ qua.
-- Biểu đồ hướng cạnh (Mục 2.5.3): nếu CẢ HAI khung đều là cảnh gần phẳng (8 cột đều
-  bằng 1/8) thì 8 chiều này bị bỏ qua vì so khớp không có ý nghĩa.
+Quy trình cho 1 ảnh truy vấn Q:
+  1. Cắt giữa 16:9, đổi về 320x180, trích 131 đặc trưng thô (cùng hàm với khung trong CSDL).
+  2. Chuẩn hóa 37 chiều vô hướng: x' = clip((x - p01) / (p99 - p01), 0, 1), tham số lấy từ feature_dim.
+     94 chiều lược đồ giữ nguyên.
+  3. Nhân từng bộ với w_b / s_b (feature_set), nối thành vector gộp q_all.
+  4. D(Q, K) = L1(q_all, f_all) = sum_b w_b * L1_b(Q, K) / s_b.
+  5. D(Q, V) = min D(Q, K) trên các keyframe của V;  S(Q, V) = 1 / (1 + D(Q, V)).
+  6. Sắp tăng dần theo D (tức giảm dần theo S), lấy Top K.
 """
 import cv2
 import numpy as np
@@ -31,155 +18,240 @@ from keyframe_extractor import crop_and_resize_frame, extract_keyframes_from_vid
 from feature_extractor import extract_131_features
 from database_manager import MongoDatabaseManager
 
-# Chỉ số trong các vector con
-_GLARE_AREA, _GLARE_CX, _GLARE_CY = 3, 4, 5      # trong bộ ánh sáng (17D)
-_EDGE_HIST = slice(5, 13)                        # trong bộ bố cục (13D)
-_FLAT_VALUE = 1.0 / 8.0
-_FLAT_TOL = 1e-6
+SET_NAMES = [s[0] for s in config.FEATURE_SETS]
+SET_SLICES = {n: slice(first, first + d) for n, first, d in config.FEATURE_SETS}
+SET_DIMS = {n: d for n, _, d in config.FEATURE_SETS}
+SET_LABELS = {
+    "color": ("Màu sắc", "vec_color"),
+    "light": ("Ánh sáng", "vec_light"),
+    "layout": ("Bố cục", "vec_layout"),
+    "surface": ("Bề mặt / kết cấu", "vec_texture"),
+}
 
 
-def _prepare_db(all_kf):
-    """Xếp các vector của CSDL thành ma trận và tính độ lệch chuẩn từng chiều."""
-    C = np.stack([r['vector_color'] for r in all_kf])
-    L = np.stack([r['vector_light'] for r in all_kf])
-    Y = np.stack([r['vector_layout'] for r in all_kf])
-    T = np.stack([r['vector_texture'] for r in all_kf])
-
-    def sd(M):
-        return np.maximum(M.std(axis=0), config.STD_FLOOR)
-
-    return {'C': C, 'L': L, 'Y': Y, 'T': T,
-            'sd_C': sd(C), 'sd_L': sd(L), 'sd_Y': sd(Y), 'sd_T': sd(T)}
+# ---------------------------------------------------------------- tiện ích
+def apply_norm(raw, lo, hi, mask):
+    """Chuẩn hóa các chiều có mask=True; chiều còn lại giữ nguyên. raw: (131,) hoặc (N,131)."""
+    out = np.array(raw, dtype=np.float64)
+    out[..., mask] = np.clip((out[..., mask] - lo[mask]) / (hi[mask] - lo[mask]), 0.0, 1.0)
+    return out
 
 
-def _build_masks(q_light, q_layout, L, Y):
-    """Mặt nạ chiều hoạt động cho bộ ánh sáng và bộ bố cục (xem quy tắc ở đầu file)."""
-    a_light = np.ones(L.shape, dtype=np.float32)
-    both_glare = (q_light[_GLARE_AREA] > 0) & (L[:, _GLARE_AREA] > 0)
-    a_light[:, _GLARE_CX] = both_glare
-    a_light[:, _GLARE_CY] = both_glare
-
-    a_layout = np.ones(Y.shape, dtype=np.float32)
-    q_flat = bool(np.all(np.abs(q_layout[_EDGE_HIST] - _FLAT_VALUE) < _FLAT_TOL))
-    db_flat = np.all(np.abs(Y[:, _EDGE_HIST] - _FLAT_VALUE) < _FLAT_TOL, axis=1)
-    both_flat = np.logical_and(q_flat, db_flat)
-    a_layout[:, _EDGE_HIST] = (~both_flat)[:, None]
-    return a_light, a_layout
+def split_parts(X):
+    return {n: X[..., SET_SLICES[n]] for n in SET_NAMES}
 
 
-def _masked_sim(q, M, sd, active):
-    """sim = 1/(1+d), d = RMS của hiệu đã chuẩn hóa trên các chiều hoạt động."""
-    z2 = ((M - q) / sd) ** 2
-    cnt = np.maximum(active.sum(axis=1), 1.0)
-    d = np.sqrt((z2 * active).sum(axis=1) / cnt)
-    return 1.0 / (1.0 + d)
+def part_distance(F, q, metric="l1"):
+    if metric == "l1":
+        return np.abs(F - q).sum(axis=1)
+    if metric == "l2":
+        return np.sqrt(((F - q) ** 2).sum(axis=1))
+    if metric == "cosine":
+        den = np.linalg.norm(F, axis=1) * np.linalg.norm(q) + 1e-12
+        return 1.0 - (F @ q) / den
+    raise ValueError(f"Độ đo không hỗ trợ: {metric}")
 
 
-def _similarity_vector(q_feat, P, use_weighted):
-    """Độ tương đồng giữa 1 khung truy vấn và TOÀN BỘ keyframe CSDL (mảng N phần tử)."""
-    qc, ql, qy, qt, _ = q_feat
-    a_light, a_layout = _build_masks(ql, qy, P['L'], P['Y'])
-    ones_c = np.ones(P['C'].shape, dtype=np.float32)
-    ones_t = np.ones(P['T'].shape, dtype=np.float32)
-
-    if use_weighted:
-        return (config.WEIGHT_COLOR * _masked_sim(qc, P['C'], P['sd_C'], ones_c) +
-                config.WEIGHT_LIGHT * _masked_sim(ql, P['L'], P['sd_L'], a_light) +
-                config.WEIGHT_LAYOUT * _masked_sim(qy, P['Y'], P['sd_Y'], a_layout) +
-                config.WEIGHT_TEXTURE * _masked_sim(qt, P['T'], P['sd_T'], ones_t))
-
-    # Chế độ bộ gộp 131 chiều: thứ tự màu, sáng, bố cục, bề mặt
-    X = np.hstack([P['C'], P['L'], P['Y'], P['T']])
-    sd_X = np.concatenate([P['sd_C'], P['sd_L'], P['sd_Y'], P['sd_T']])
-    q_comb = np.concatenate([qc, ql, qy, qt])
-    active = np.hstack([ones_c, a_light, a_layout, ones_t])
-    return _masked_sim(q_comb, X, sd_X, active)
-
-
-def _rank_videos(sims, all_kf, top_k):
-    """S(Q, V) = max độ tương đồng trên các keyframe của video; sắp giảm dần, lấy Top K."""
-    best = {}
-    for i, item in enumerate(all_kf):
-        s = float(sims[i])
-        vid = item['video_id']
-        if vid not in best or s > best[vid]['similarity']:
-            best[vid] = {
-                'video_id': vid,
-                'file_name': item['file_name'],
-                'video_path': item['video_path'],
-                'class_label': item['class_label'],
-                'best_keyframe_path': item['keyframe_path'],
-                'best_keyframe_time': item['timestamp'],
-                'similarity': s
-            }
-    ranked = sorted(best.values(), key=lambda x: x['similarity'], reverse=True)
-    return ranked[:top_k]
+def compute_scales(parts, video_idx, metric="l1",
+                   n_pairs=config.SCALE_N_PAIRS, seed=config.RANDOM_SEED):
+    """Thang s của từng bộ = khoảng cách trung bình giữa các cặp keyframe NGẪU NHIÊN KHÁC VIDEO."""
+    rng = np.random.default_rng(seed)
+    n = len(video_idx)
+    a = rng.integers(0, n, size=n_pairs * 3)
+    b = rng.integers(0, n, size=n_pairs * 3)
+    ok = video_idx[a] != video_idx[b]
+    a, b = a[ok][:n_pairs], b[ok][:n_pairs]
+    if len(a) == 0:
+        raise RuntimeError("Cần ít nhất 2 video để tính thang s.")
+    scales = {}
+    for name, F in parts.items():
+        Fa, Fb = F[a], F[b]
+        if metric == "l1":
+            d = np.abs(Fa - Fb).sum(axis=1)
+        elif metric == "l2":
+            d = np.sqrt(((Fa - Fb) ** 2).sum(axis=1))
+        else:
+            d = 1.0 - (Fa * Fb).sum(1) / (np.linalg.norm(Fa, axis=1) * np.linalg.norm(Fb, axis=1) + 1e-12)
+        scales[name] = max(float(d.mean()), 1e-9)
+    return scales
 
 
-def search_top_5_by_image(query_image_path, db_manager=None, top_k=5, use_weighted=True):
-    """
-    TÌM KIẾM THEO ĐỀ BÀI MỤC 4.
-    Đầu vào: 1 file ảnh. Đầu ra: top_k video giống nhất, giảm dần theo độ tương đồng.
-    use_weighted: True = trọng số 4 bộ con, False = bộ gộp 131 chiều.
-    """
-    should_close = False
-    if db_manager is None:
-        db_manager = MongoDatabaseManager()
-        should_close = True
+def top_videos(D, index, k, exclude_source=None):
+    """D: khoảng cách từng keyframe. Trả về [(chỉ số keyframe, chỉ số video, D)] đã gộp theo video (min)."""
+    order = np.argsort(D, kind="stable")
+    seen, out = set(), []
+    for i in order:
+        v = int(index.video_idx[i])
+        if v in seen:
+            continue
+        seen.add(v)
+        if exclude_source is not None and index.video_source[v] == exclude_source:
+            continue
+        out.append((int(i), v, float(D[i])))
+        if len(out) >= k:
+            break
+    return out
 
-    img_bgr = cv2.imread(query_image_path)
-    if img_bgr is None:
-        if should_close:
-            db_manager.close()
-        raise ValueError(f"Không thể đọc file ảnh: {query_image_path}")
-    img_norm = crop_and_resize_frame(img_bgr)
-    q_feat = extract_131_features(img_norm)
 
-    all_kf = db_manager.load_all_keyframe_features()
-    if not all_kf:
-        print("[-] CSDL MongoDB hiện chưa có dữ liệu! Vui lòng nạp video trước.")
-        if should_close:
-            db_manager.close()
-        return []
+# ----------------------------------------------------------------- chỉ mục
+class SearchIndex:
+    def __init__(self, data):
+        if data is None:
+            raise RuntimeError("Chưa có chỉ mục. Hãy nạp video rồi chạy build_index.py (menu mục 3).")
+        dims = data["dims"]
+        self.lo = np.array([d["lo"] for d in dims], dtype=np.float64)
+        self.hi = np.array([d["hi"] for d in dims], dtype=np.float64)
+        self.mask = np.array([d["norm_type"] in ("percentile", "minmax") for d in dims])
+        sets = {s["set_name"]: s for s in data["sets"]}
+        self.scale = {n: float(sets[n]["scale"]) for n in SET_NAMES}
+        self.weight = {n: float(sets[n]["weight"]) for n in SET_NAMES}
 
-    P = _prepare_db(all_kf)
-    sims = _similarity_vector(q_feat, P, use_weighted)
-    results = _rank_videos(sims, all_kf, top_k)
+        self.videos = data["videos"]
+        pos = {v["video_id"]: i for i, v in enumerate(self.videos)}
+        self.video_class = [v["class_label"] for v in self.videos]
+        self.video_source = [v.get("source_id") for v in self.videos]
 
+        kfs = [k for k in data["keyframes"] if k["video_id"] in pos]
+        if not kfs or any("f_all" not in k for k in kfs):
+            raise RuntimeError("Có keyframe chưa được chuẩn hóa. Hãy chạy build_index.py.")
+        self.kf_ids = [k["keyframe_id"] for k in kfs]
+        self.video_idx = np.array([pos[k["video_id"]] for k in kfs])
+        self.kf_time = [k.get("timestamp") for k in kfs]
+        self.kf_path = [k.get("image_path") for k in kfs]
+        self.R = np.array([k["f_raw"] for k in kfs], dtype=np.float64)
+        self.F = {n: np.array([k["f_" + n] for k in kfs], dtype=np.float64) for n in SET_NAMES}
+        self.F_all = np.array([k["f_all"] for k in kfs], dtype=np.float64)
+        self._scale_cache = {"l1": self.scale}
+
+    def normalize(self, raw):
+        return apply_norm(raw, self.lo, self.hi, self.mask)
+
+    def embed_raw(self, raw131):
+        """Đặc trưng thô 131 -> (các bộ đã chuẩn hóa, vector gộp q_all)."""
+        parts = split_parts(self.normalize(raw131))
+        q_all = np.concatenate([self.weight[n] / self.scale[n] * parts[n] for n in SET_NAMES])
+        return parts, q_all
+
+    def scale_for(self, metric):
+        if metric not in self._scale_cache:
+            self._scale_cache[metric] = compute_scales(self.F, self.video_idx, metric)
+        return self._scale_cache[metric]
+
+    def part_dists(self, q_parts, metric="l1", scales=None):
+        scales = scales or self.scale_for(metric)
+        return {n: part_distance(self.F[n], q_parts[n], metric) / scales[n] for n in SET_NAMES}
+
+    def format(self, tops):
+        res = []
+        for i, v, d in tops:
+            vid = self.videos[v]
+            res.append({
+                "video_id": vid["video_id"],
+                "file_name": vid["file_name"],
+                "video_path": vid["file_path"],
+                "class_label": vid["class_label"],
+                "source_id": vid.get("source_id"),
+                "best_keyframe_path": self.kf_path[i],
+                "best_keyframe_time": self.kf_time[i],
+                "distance": d,
+                "similarity": 1.0 / (1.0 + d),
+            })
+        return res
+
+
+def get_index(db_manager):
+    if db_manager._search_index is None:
+        db_manager._search_index = SearchIndex(db_manager.load_search_index())
+    return db_manager._search_index
+
+
+def _distance(index, q_parts, q_all, metric, weights):
+    if metric == "l1" and weights is None:
+        return np.abs(index.F_all - q_all).sum(axis=1)       # đường nhanh: dùng f_all đã lưu
+    pd = index.part_dists(q_parts, metric)
+    w = weights or index.weight
+    return sum(w.get(n, 0.0) * pd[n] for n in SET_NAMES if w.get(n, 0.0) > 0)
+
+
+def _feature_breakdown(index, keyframe_index, part_dists, total_distance, weights):
+    active_weights = weights or index.weight
+    groups = []
+    for name in SET_NAMES:
+        normalized_distance = float(part_dists[name][keyframe_index])
+        weight = float(active_weights.get(name, 0.0))
+        contribution = weight * normalized_distance if weight > 0 else 0.0
+        label, vector_name = SET_LABELS[name]
+        groups.append({
+            "name": label,
+            "vector_name": vector_name,
+            "dimensions": SET_DIMS[name],
+            "normalized_distance": normalized_distance,
+            "similarity": 1.0 / (1.0 + normalized_distance),
+            "weight": weight,
+            "contribution": contribution,
+            "distance_share": (
+                100.0 * contribution / total_distance if total_distance > 0 else 0.0
+            ),
+        })
+
+    return {
+        "groups": groups,
+        "combined": {
+            "name": "Bộ gộp",
+            "vector_name": "vec_combined",
+            "dimensions": config.DIM_COMBINED,
+            "similarity": 1.0 / (1.0 + total_distance),
+            "distance": total_distance,
+        },
+    }
+
+
+# ----------------------------------------------------------------- tìm kiếm
+def search_top_5_by_image(query_image_path, db_manager=None, top_k=5, metric="l1", weights=None,
+                          include_breakdown=False):
+    """Đầu vào 1 ảnh -> top_k video giống nhất, giảm dần theo độ tương đồng (Mục 4 đề bài)."""
+    should_close = db_manager is None
     if should_close:
-        db_manager.close()
-    return results
-
-
-def search_top_5_by_video(query_video_path, db_manager=None, top_k=5, use_weighted=True):
-    """
-    TÍNH NĂNG MỞ RỘNG: đầu vào là 1 file video.
-    Với mỗi keyframe CSDL lấy độ tương đồng lớn nhất trên các keyframe truy vấn.
-    """
-    should_close = False
-    if db_manager is None:
         db_manager = MongoDatabaseManager()
-        should_close = True
-
-    _, _, q_keyframes = extract_keyframes_from_video(query_video_path)
-    if not q_keyframes:
-        print("[-] Video truy vấn không trích xuất được keyframe!")
+    try:
+        index = get_index(db_manager)
+        img = cv2.imread(query_image_path)
+        if img is None:
+            raise ValueError(f"Không thể đọc file ảnh: {query_image_path}")
+        raw = extract_131_features(crop_and_resize_frame(img))[4]
+        q_parts, q_all = index.embed_raw(raw)
+        D = _distance(index, q_parts, q_all, metric, weights)
+        tops = top_videos(D, index, top_k)
+        results = index.format(tops)
+        if include_breakdown:
+            part_dists = index.part_dists(q_parts, metric)
+            for result, (keyframe_index, _, distance) in zip(results, tops):
+                result["feature_breakdown"] = _feature_breakdown(
+                    index, keyframe_index, part_dists, distance, weights
+                )
+        return results
+    finally:
         if should_close:
             db_manager.close()
-        return []
 
-    q_features = [extract_131_features(kf[1]) for kf in q_keyframes]
 
-    all_kf = db_manager.load_all_keyframe_features()
-    if not all_kf:
-        if should_close:
-            db_manager.close()
-        return []
-
-    P = _prepare_db(all_kf)
-    sims = np.maximum.reduce([_similarity_vector(qf, P, use_weighted) for qf in q_features])
-    results = _rank_videos(sims, all_kf, top_k)
-
+def search_top_5_by_video(query_video_path, db_manager=None, top_k=5, metric="l1", weights=None):
+    """Mở rộng: đầu vào là video. D của keyframe CSDL = min trên các keyframe truy vấn."""
+    should_close = db_manager is None
     if should_close:
-        db_manager.close()
-    return results
+        db_manager = MongoDatabaseManager()
+    try:
+        index = get_index(db_manager)
+        _, _, q_kfs = extract_keyframes_from_video(query_video_path)
+        if not q_kfs:
+            print("[-] Video truy vấn không trích xuất được keyframe!")
+            return []
+        Ds = []
+        for _, frame in q_kfs:
+            raw = extract_131_features(frame)[4]
+            q_parts, q_all = index.embed_raw(raw)
+            Ds.append(_distance(index, q_parts, q_all, metric, weights))
+        return index.format(top_videos(np.minimum.reduce(Ds), index, top_k))
+    finally:
+        if should_close:
+            db_manager.close()

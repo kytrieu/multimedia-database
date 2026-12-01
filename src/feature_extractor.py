@@ -88,6 +88,8 @@ def extract_131_features(khung_mau):
     p_max = np.max(p_roi)
     p_mean = np.mean(p_roi)
     horizon_clarity = (p_max - p_mean) / (p_max + 1e-6)
+    # Kế hoạch 2.3.2: vị trí hiệu chỉnh theo độ rõ, độ rõ ~ 0 thì về 0,5
+    horizon_pos = 0.5 + (horizon_pos - 0.5) * horizon_clarity
 
     # 2.2 Tỉ lệ bầu trời (1 giá trị - Trang 25, 26)
     mu_I = np.mean(anh_xam) / 255.0
@@ -178,7 +180,7 @@ def extract_131_features(khung_mau):
     # 4. NHÓM KẾT CẤU (64 giá trị - Mục 2.6)
     # =========================================================================
     lap = cv2.Laplacian(anh_xam_mo_3x3.astype(np.float32) / 255.0, cv2.CV_32F, ksize=1)
-    smoothness = 1.0 / (1.0 + 100.0 * float(np.var(lap)))
+    smoothness = 1.0 / (1.0 + config.SMOOTHNESS_K * float(np.var(lap)))
 
     hist_gray = np.bincount(anh_xam_mo_3x3.ravel(), minlength=256)
     p_gray = hist_gray / float(N)

@@ -1,0 +1,520 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tìm video bằng ảnh</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17231e;
+      --muted: #68756e;
+      --line: #dce5df;
+      --paper: #f5f7f4;
+      --white: #fff;
+      --green: #176b4a;
+      --green-dark: #10543a;
+      --mint: #e6f4eb;
+      --lime: #d7ed9f;
+      --shadow: 0 16px 48px rgba(27, 52, 39, .08);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 86% 0%, rgba(215, 237, 159, .46), transparent 34rem),
+        var(--paper);
+      color: var(--ink);
+      font: 16px/1.5 "Segoe UI", Arial, sans-serif;
+    }
+
+    .shell { width: min(1120px, calc(100% - 36px)); margin: 0 auto; }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 76px;
+      border-bottom: 1px solid rgba(23, 35, 30, .1);
+    }
+
+    .brand { display: flex; align-items: center; gap: 11px; font-weight: 750; letter-spacing: -.02em; }
+    .brand-mark {
+      display: grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border-radius: 12px;
+      background: var(--green);
+      color: white;
+      font-size: 19px;
+    }
+
+    .local-tag {
+      padding: 6px 11px;
+      border: 1px solid #cfe0d4;
+      border-radius: 999px;
+      background: rgba(255,255,255,.62);
+      color: var(--green-dark);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    main { padding: 48px 0 72px; }
+
+    .hero { max-width: 720px; margin: 0 auto 30px; text-align: center; }
+    .eyebrow {
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    h1 { margin: 10px 0 12px; font-size: clamp(32px, 5vw, 52px); line-height: 1.08; letter-spacing: -.045em; }
+    .hero p { margin: 0; color: var(--muted); font-size: 17px; }
+
+    .search-panel {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(250px, .75fr);
+      gap: 28px;
+      padding: 28px;
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      background: var(--white);
+      box-shadow: var(--shadow);
+    }
+
+    .upload-column { min-width: 0; }
+    .section-label { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 750; }
+    .step {
+      display: grid;
+      width: 28px;
+      height: 28px;
+      place-items: center;
+      border-radius: 50%;
+      background: var(--mint);
+      color: var(--green-dark);
+      font-size: 13px;
+    }
+
+    .drop-zone {
+      position: relative;
+      display: grid;
+      min-height: 226px;
+      place-items: center;
+      overflow: hidden;
+      border: 1.5px dashed #aec6b6;
+      border-radius: 16px;
+      background: #f8fbf8;
+      text-align: center;
+      transition: border-color .2s, background .2s;
+    }
+    .drop-zone:hover, .drop-zone:focus-within { border-color: var(--green); background: #f1f8f2; }
+    .drop-zone input {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+      opacity: 0;
+    }
+    .upload-prompt { padding: 22px; pointer-events: none; }
+    .upload-icon {
+      display: grid;
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 12px;
+      place-items: center;
+      border-radius: 15px;
+      background: var(--mint);
+      color: var(--green);
+      font-size: 23px;
+    }
+    .upload-prompt strong { display: block; margin-bottom: 4px; }
+    .upload-prompt small { color: var(--muted); }
+    #query-preview {
+      width: 100%;
+      max-height: 330px;
+      object-fit: contain;
+      background: #edf1ed;
+    }
+
+    .actions { display: flex; align-items: center; gap: 14px; margin-top: 16px; }
+    button {
+      display: inline-flex;
+      min-height: 48px;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      padding: 0 20px;
+      border: 0;
+      border-radius: 12px;
+      background: var(--green);
+      color: #fff;
+      cursor: pointer;
+      font: inherit;
+      font-weight: 750;
+      transition: background .2s, transform .2s;
+    }
+    button:hover:not(:disabled) { transform: translateY(-1px); background: var(--green-dark); }
+    button:disabled { cursor: wait; opacity: .65; }
+    .hint { color: var(--muted); font-size: 12px; }
+
+    .info-column {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 8px 8px 8px 4px;
+    }
+    .info-column h2 { margin: 0 0 10px; font-size: 20px; letter-spacing: -.02em; }
+    .info-column > p { margin: 0 0 22px; color: var(--muted); }
+    .feature-list { display: grid; gap: 13px; margin: 0; padding: 0; list-style: none; }
+    .feature-list li { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; }
+    .check {
+      display: grid;
+      flex: 0 0 21px;
+      width: 21px;
+      height: 21px;
+      place-items: center;
+      border-radius: 50%;
+      background: var(--mint);
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 900;
+    }
+
+    #status { min-height: 24px; margin: 16px 2px 0; color: var(--muted); font-size: 14px; }
+    #status.error { color: #a52b2b; }
+
+    .results-section { margin-top: 46px; }
+    .results-heading { display: flex; align-items: end; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+    .results-heading h2 { margin: 0; font-size: 26px; letter-spacing: -.03em; }
+    .results-heading p { margin: 5px 0 0; color: var(--muted); font-size: 14px; }
+    #results-count { color: var(--muted); font-size: 13px; }
+    #results { display: grid; gap: 16px; }
+
+    .result-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(220px, .65fr);
+      gap: 22px;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background: var(--white);
+      box-shadow: 0 8px 24px rgba(27, 52, 39, .045);
+    }
+    .result-main { min-width: 0; }
+    .result-title-row { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+    .rank {
+      display: grid;
+      flex: 0 0 34px;
+      width: 34px;
+      height: 34px;
+      place-items: center;
+      border-radius: 11px;
+      background: var(--lime);
+      color: #29421e;
+      font-size: 14px;
+      font-weight: 850;
+    }
+    .result-title { min-width: 0; flex: 1; }
+    .result-title h3 { overflow-wrap: anywhere; margin: 0; font-size: 17px; }
+    .result-title p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
+    .score {
+      flex: 0 0 auto;
+      padding: 6px 9px;
+      border-radius: 9px;
+      background: var(--mint);
+      color: var(--green-dark);
+      font-size: 13px;
+      font-weight: 800;
+    }
+    video { display: block; width: 100%; max-height: 360px; border-radius: 12px; background: #101714; }
+    .media-caption { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+
+    .keyframe-panel { align-self: center; min-width: 0; }
+    .keyframe-label { margin: 0 0 8px; font-size: 13px; font-weight: 750; }
+    .keyframe-panel img {
+      display: block;
+      width: 100%;
+      max-height: 225px;
+      object-fit: contain;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #edf1ed;
+    }
+    .keyframe-time { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+    .explanation {
+      margin-top: 16px;
+      border-top: 1px solid var(--line);
+      padding-top: 13px;
+    }
+    .explanation summary {
+      color: var(--green-dark);
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 750;
+    }
+    .explanation-content { display: grid; gap: 12px; margin-top: 14px; }
+    .explanation-intro { margin: 0; color: var(--muted); font-size: 12px; }
+    .feature-chart { display: grid; gap: 11px; }
+    .feature-row { display: grid; gap: 5px; }
+    .feature-row-head { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; }
+    .feature-row-head strong { font-weight: 700; }
+    .feature-row-head span { color: var(--green-dark); font-weight: 800; }
+    .bar-track { height: 8px; overflow: hidden; border-radius: 999px; background: #e9eee9; }
+    .bar-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #70b987, #176b4a); }
+    .feature-detail { color: var(--muted); font-size: 11px; }
+    .reason-callout {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: #f2f7ef;
+      color: #43584a;
+      font-size: 12px;
+    }
+    .empty-state {
+      padding: 28px;
+      border: 1px dashed var(--line);
+      border-radius: 16px;
+      color: var(--muted);
+      text-align: center;
+    }
+    footer { padding: 22px 0 30px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; text-align: center; }
+
+    @media (max-width: 760px) {
+      main { padding-top: 34px; }
+      .search-panel { grid-template-columns: 1fr; gap: 24px; padding: 18px; }
+      .info-column { padding: 0; }
+      .result-card { grid-template-columns: 1fr; gap: 18px; }
+      .keyframe-panel { width: min(100%, 480px); }
+      .results-heading { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <div class="brand"><span class="brand-mark" aria-hidden="true">▶</span><span>Multimedia Search</span></div>
+      <span class="local-tag">● &nbsp;CHẠY TRÊN LOCALHOST</span>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="eyebrow">Tìm kiếm video theo nội dung ảnh</div>
+        <h1>Một bức ảnh.<br>Những video tương tự.</h1>
+        <p>Tải ảnh phong cảnh lên để tìm 5 video gần nhất trong cơ sở dữ liệu.</p>
+      </section>
+
+      <form id="search-form" class="search-panel" enctype="multipart/form-data">
+        <div class="upload-column">
+          <label class="section-label" for="image-input"><span class="step">1</span> Chọn ảnh truy vấn</label>
+          <div class="drop-zone">
+            <div class="upload-prompt" id="upload-prompt">
+              <span class="upload-icon" aria-hidden="true">↑</span>
+              <strong>Chọn một ảnh từ máy tính</strong>
+              <small>JPG, PNG, BMP hoặc WebP · tối đa 10 MB</small>
+            </div>
+            <img id="query-preview" alt="Ảnh truy vấn đã chọn" hidden>
+            <input id="image-input" name="image" type="file" accept=".jpg,.jpeg,.png,.bmp,.webp" required>
+          </div>
+          <div class="actions">
+            <button id="search-button" type="submit"><span aria-hidden="true">⌕</span> Tìm 5 video</button>
+            <span class="hint">Ảnh được xử lý trên máy chủ local.</span>
+          </div>
+        </div>
+
+        <aside class="info-column">
+          <h2>Cách tìm kiếm</h2>
+          <p>Ảnh được trích đặc trưng rồi so với các keyframe đã lập chỉ mục.</p>
+          <ul class="feature-list">
+            <li><span class="check">✓</span><span>Xếp hạng tối đa 5 video gần nhất.</span></li>
+            <li><span class="check">✓</span><span>Xem video và keyframe khớp nhất của từng kết quả.</span></li>
+            <li><span class="check">✓</span><span>Hiển thị thời điểm keyframe trong video.</span></li>
+          </ul>
+        </aside>
+      </form>
+
+      <p id="status" role="status" aria-live="polite"></p>
+
+      <section class="results-section" aria-labelledby="results-title">
+        <div class="results-heading">
+          <div>
+            <h2 id="results-title">Kết quả tìm kiếm</h2>
+            <p>Video được xếp theo độ tương đồng giảm dần.</p>
+          </div>
+          <span id="results-count"></span>
+        </div>
+        <div id="results">
+          <div class="empty-state">Chọn ảnh và bấm “Tìm 5 video” để bắt đầu.</div>
+        </div>
+      </section>
+    </main>
+
+    <footer>Điểm phần trăm là điểm tương đồng quy đổi từ khoảng cách đặc trưng, không phải xác suất.</footer>
+  </div>
+
+  <script>
+    const form = document.getElementById("search-form");
+    const input = document.getElementById("image-input");
+    const preview = document.getElementById("query-preview");
+    const prompt = document.getElementById("upload-prompt");
+    const button = document.getElementById("search-button");
+    const status = document.getElementById("status");
+    const results = document.getElementById("results");
+    const resultsCount = document.getElementById("results-count");
+    let previewUrl = null;
+
+    input.addEventListener("change", () => {
+      const file = input.files[0];
+      if (!file) return;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(file);
+      preview.src = previewUrl;
+      preview.hidden = false;
+      prompt.hidden = true;
+      status.textContent = file.name;
+      status.classList.remove("error");
+    });
+
+    function makeElement(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function renderResults(items) {
+      results.replaceChildren();
+      resultsCount.textContent = items.length ? `${items.length} video` : "";
+      if (!items.length) {
+        results.append(makeElement("div", "empty-state", "Không tìm thấy video phù hợp trong chỉ mục."));
+        return;
+      }
+
+      for (const item of items) {
+        const card = makeElement("article", "result-card");
+        const main = makeElement("div", "result-main");
+        const heading = makeElement("div", "result-title-row");
+        const rank = makeElement("span", "rank", String(item.rank).padStart(2, "0"));
+        const title = makeElement("div", "result-title");
+        title.append(
+          makeElement("h3", "", item.file_name),
+          makeElement("p", "", item.class_label)
+        );
+        const score = makeElement("span", "score", `${(item.similarity * 100).toFixed(2)}%`);
+        heading.append(rank, title, score);
+
+        const video = document.createElement("video");
+        video.controls = true;
+        video.preload = "metadata";
+        video.playsInline = true;
+        video.src = item.video_url;
+        video.setAttribute("aria-label", `Video ${item.file_name}`);
+        const caption = makeElement("p", "media-caption", "Nhấn phát để xem video kết quả.");
+        main.append(heading, video, caption);
+
+        const keyframePanel = makeElement("aside", "keyframe-panel");
+        keyframePanel.append(makeElement("p", "keyframe-label", "Keyframe khớp nhất"));
+        const keyframe = document.createElement("img");
+        keyframe.src = item.keyframe_url;
+        keyframe.alt = `Keyframe khớp nhất của ${item.file_name}`;
+        keyframe.loading = "lazy";
+        keyframePanel.append(
+          keyframe,
+          makeElement("p", "keyframe-time", `Thời điểm: ${item.best_keyframe_time ?? "không rõ"} giây`)
+        );
+
+        const explanation = makeElement("details", "explanation");
+        explanation.append(makeElement("summary", "", "Vì sao video này được xếp hạng?"));
+        const explanationContent = makeElement("div", "explanation-content");
+        explanationContent.append(makeElement(
+          "p",
+          "explanation-intro",
+          "Điểm nhóm = 100 / (1 + khoảng cách nhóm đã chuẩn hóa). Tỷ trọng cho biết nhóm đóng góp bao nhiêu vào khoảng cách tổng."
+        ));
+        const chart = makeElement("div", "feature-chart");
+        const featureGroups = [
+          ...item.feature_breakdown.groups,
+          item.feature_breakdown.combined
+        ];
+        for (const group of featureGroups) {
+          const row = makeElement("div", "feature-row");
+          const rowHead = makeElement("div", "feature-row-head");
+          rowHead.append(
+            makeElement("strong", "", `${group.name} · ${group.vector_name} (${group.dimensions}D)`),
+            makeElement("span", "", `${(group.similarity * 100).toFixed(1)}%`)
+          );
+          const track = makeElement("div", "bar-track");
+          const fill = makeElement("div", "bar-fill");
+          fill.style.width = `${Math.max(0, Math.min(100, group.similarity * 100))}%`;
+          track.append(fill);
+          row.append(rowHead, track);
+
+          if (group.vector_name === "vec_combined") {
+            row.append(makeElement("small", "feature-detail", `Khoảng cách tổng D = ${group.distance.toFixed(4)}`));
+          } else {
+            row.append(makeElement(
+              "small",
+              "feature-detail",
+              `Khoảng cách nhóm đã chuẩn hóa: ${group.normalized_distance.toFixed(4)} · đóng góp vào D: ${group.distance_share.toFixed(1)}%`
+            ));
+          }
+          chart.append(row);
+        }
+
+        const rankedGroups = [...item.feature_breakdown.groups];
+        const bestGroup = rankedGroups.reduce((best, group) =>
+          group.similarity > best.similarity ? group : best
+        );
+        const largestContribution = rankedGroups.reduce((largest, group) =>
+          group.contribution > largest.contribution ? group : largest
+        );
+        explanationContent.append(
+          chart,
+          makeElement(
+            "div",
+            "reason-callout",
+            `Khớp nhất ở nhóm ${bestGroup.name} (${(bestGroup.similarity * 100).toFixed(1)}%). ` +
+            `Nhóm ${largestContribution.name} đóng góp nhiều nhất vào khoảng cách tổng ` +
+            `(${largestContribution.distance_share.toFixed(1)}%), tức là khác biệt lớn nhất trong điểm xếp hạng.`
+          )
+        );
+        explanation.append(explanationContent);
+        main.append(explanation);
+        card.append(main, keyframePanel);
+        results.append(card);
+      }
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!input.files.length) {
+        status.textContent = "Vui lòng chọn ảnh trước khi tìm kiếm.";
+        status.classList.add("error");
+        return;
+      }
+
+      button.disabled = true;
+      status.classList.remove("error");
+      status.textContent = "Đang trích đặc trưng và tìm video...";
+      try {
+        const response = await fetch("/api/search", {
+          method: "POST",
+          body: new FormData(form)
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Tìm kiếm thất bại.");
+        renderResults(data.results);
+        status.textContent = `Đã tìm xong cho ảnh: ${data.query_name}`;
+      } catch (error) {
+        status.textContent = error.message || "Không thể kết nối máy chủ.";
+        status.classList.add("error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
